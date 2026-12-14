@@ -148,12 +148,17 @@ async function fetchNws(lat, lon) {
     await Promise.allSettled([
       url && fetch(url, H).then((r) => (r.ok ? r.json() : null)).then((f) => { out.periods = f?.properties?.periods || []; }),
       stUrl && fetch(stUrl, H).then((r) => (r.ok ? r.json() : null)).then(async (st) => {
-        const id = st?.features?.[0]?.properties?.stationIdentifier;
-        const sname = st?.features?.[0]?.properties?.name || id;
-        if (!id) return;
-        const o = await fetch(`https://api.weather.gov/stations/${id}/observations/latest`, H).then((r) => (r.ok ? r.json() : null));
-        const p = o?.properties;
-        if (p) out.obs = { station: id, name: sname, text: p.textDescription || '', time: p.timestamp, precip1h: p.precipitationLastHour?.value, tempC: p.temperature?.value };
+        // Nearest few stations; keep the freshest reading (a single station can lag an hour or more).
+        const near = (st?.features || []).slice(0, 3).map((f) => f.properties);
+        const got = await Promise.all(near.map((sp) =>
+          fetch(`https://api.weather.gov/stations/${sp.stationIdentifier}/observations/latest`, H)
+            .then((r) => (r.ok ? r.json() : null)).catch(() => null)
+            .then((o) => (o?.properties?.temperature?.value != null ? { sp, p: o.properties } : null))));
+        const best = got.filter(Boolean).sort((a, b) => Date.parse(b.p.timestamp) - Date.parse(a.p.timestamp))[0];
+        if (best) {
+          const { sp, p } = best;
+          out.obs = { station: sp.stationIdentifier, name: sp.name || sp.stationIdentifier, text: p.textDescription || '', time: p.timestamp, precip1h: p.precipitationLastHour?.value, tempC: p.temperature?.value };
+        }
       }),
     ]);
   }
@@ -259,7 +264,7 @@ function render() {
   // Prefer the nearest NWS station's thermometer reading when it is recent; the model value is an estimate.
   const ob = lastNws?.obs;
   const obAge = ob ? (Date.now() - Date.parse(ob.time)) / 60000 : Infinity;
-  const useObs = ob && ob.tempC != null && obAge < 90;
+  const useObs = ob && ob.tempC != null && obAge < 60;
   $('nowTemp').textContent = T(useObs ? ob.tempC * 9 / 5 + 32 : c.temperature_2m);
   $('nowSource').textContent = useObs
     ? `气温为 ${ob.name} 气象站实测（${Math.max(1, Math.round(obAge))} 分钟前）`

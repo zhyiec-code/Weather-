@@ -202,26 +202,52 @@ public class WeatherWidget extends AppWidgetProvider {
         return new double[]{HOME_LAT, HOME_LON};
     }
 
-    /** Latest reading from the nearest NWS station if it is under 90 minutes old, else null. */
+    /**
+     * Freshest reading among the 3 nearest NWS stations, if under 60 minutes old, else null.
+     * One station alone can lag an hour or more, which showed a stale warm reading after a cold front.
+     */
     static Double stationTempF(Context ctx, double[] loc) {
         try {
             SharedPreferences sp = ctx.getSharedPreferences("w", Context.MODE_PRIVATE);
             String key = String.format(Locale.US, "%.2f,%.2f", loc[0], loc[1]);
-            String station = key.equals(sp.getString("stKey", "")) ? sp.getString("st", null) : null;
-            if (station == null) {
+            String stations = key.equals(sp.getString("stKey", "")) ? sp.getString("sts", null) : null;
+            if (stations == null) {
                 JSONObject pt = new JSONObject(get("https://api.weather.gov/points/" + key, 2500));
                 String stUrl = pt.getJSONObject("properties").getString("observationStations");
-                station = new JSONObject(get(stUrl, 2500)).getJSONArray("features").getJSONObject(0)
-                        .getJSONObject("properties").getString("stationIdentifier");
-                sp.edit().putString("stKey", key).putString("st", station).apply();
+                org.json.JSONArray f = new JSONObject(get(stUrl, 2500)).getJSONArray("features");
+                StringBuilder b = new StringBuilder();
+                for (int i = 0; i < Math.min(3, f.length()); i++) {
+                    if (b.length() > 0) b.append(',');
+                    b.append(f.getJSONObject(i).getJSONObject("properties").getString("stationIdentifier"));
+                }
+                stations = b.toString();
+                sp.edit().putString("stKey", key).putString("sts", stations).apply();
             }
-            JSONObject p = new JSONObject(get("https://api.weather.gov/stations/" + station + "/observations/latest", 3000))
-                    .getJSONObject("properties");
-            long t = java.time.OffsetDateTime.parse(p.getString("timestamp")).toInstant().toEpochMilli();
-            if (System.currentTimeMillis() - t > 90 * 60 * 1000L) return null;
-            JSONObject temp = p.getJSONObject("temperature");
-            if (temp.isNull("value")) return null;
-            return temp.getDouble("value") * 9 / 5 + 32;
+            final String[] ids = stations.split(",");
+            final long[] times = new long[ids.length];
+            final Double[] temps = new Double[ids.length];
+            Thread[] ts = new Thread[ids.length];
+            for (int i = 0; i < ids.length; i++) {
+                final int k = i;
+                ts[i] = new Thread(() -> {
+                    try {
+                        JSONObject p = new JSONObject(get("https://api.weather.gov/stations/" + ids[k]
+                                + "/observations/latest", 3000)).getJSONObject("properties");
+                        JSONObject t = p.getJSONObject("temperature");
+                        if (t.isNull("value")) return;
+                        times[k] = java.time.OffsetDateTime.parse(p.getString("timestamp")).toInstant().toEpochMilli();
+                        temps[k] = t.getDouble("value") * 9 / 5 + 32;
+                    } catch (Exception ignored) {
+                    }
+                });
+                ts[i].start();
+            }
+            for (Thread t : ts) t.join(3500);
+            int best = -1;
+            for (int i = 0; i < ids.length; i++)
+                if (temps[i] != null && (best < 0 || times[i] > times[best])) best = i;
+            if (best < 0 || System.currentTimeMillis() - times[best] > 60 * 60 * 1000L) return null;
+            return temps[best];
         } catch (Exception e) {
             return null;
         }
