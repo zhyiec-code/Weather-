@@ -4,12 +4,25 @@ on:
   push:
     paths: ['android/**', '.github/workflows/android-widget.yml']
   workflow_dispatch:
+  # GitHub deletes Actions caches unused for 7 days, which lost the signing key once (2.5 could not
+  # install over 2.4). Touch the key cache every 3 days so it stays.
+  schedule:
+    - cron: '17 9 */3 * *'
 
 permissions:
   contents: write
 
 jobs:
+  keep-key:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.qingyu-key
+          key: qingyu-signing-key-v1
   build:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
